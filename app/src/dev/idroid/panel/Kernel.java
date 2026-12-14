@@ -87,7 +87,7 @@ final class Kernel {
         }
         // Read once so a change during startup takes effect on the next boot.
         boolean camera = device != Device.PHONE || c.getSharedPreferences("panel", Context.MODE_PRIVATE)
-                .getBoolean(CameraLink.ENABLED, false);
+                .getBoolean(CameraLink.ENABLED, true);
         GuestFiles.install(c, new File(home, "root"), camera);
         // Hardware rendering, where the GPU's host starts.
         PhoneDisplay display = null;
