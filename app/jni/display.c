@@ -22,6 +22,7 @@
 #include <jni.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -99,9 +100,11 @@ static APerformanceHintManager* (*g_hint_mgr)(void);
 static APerformanceHintSession* (*g_hint_create)(APerformanceHintManager*, const int32_t*, size_t, int64_t);
 static int (*g_hint_update_target)(APerformanceHintSession*, int64_t);
 static int (*g_hint_report_work)(APerformanceHintSession*, int64_t);
+static int (*g_hint_prefer_power_eff)(APerformanceHintSession*, bool);
 static APerformanceHintSession* g_hint_session;
 static int64_t g_hint_target_ns = 8333333LL;  // 120 Hz default until iOS reports its rate (g_lock)
 static int64_t g_hint_applied_ns;             // the target the session was told (listener thread)
+static int64_t g_last_frame_ns;               // last frame timestamp on the listener thread
 
 static int64_t mono_ns(void) {
   struct timespec ts;
@@ -120,6 +123,8 @@ static void hint_init_for_tid(int32_t tid) {
         dlsym(RTLD_DEFAULT, "APerformanceHint_updateTargetWorkDuration");
     g_hint_report_work = (int (*)(APerformanceHintSession*, int64_t))
         dlsym(RTLD_DEFAULT, "APerformanceHint_reportActualWorkDuration");
+    g_hint_prefer_power_eff = (int (*)(APerformanceHintSession*, bool))
+        dlsym(RTLD_DEFAULT, "APerformanceHint_setPreferPowerEfficiency");
   }
   if (!g_hint_mgr || !g_hint_create || g_hint_session) return;
   APerformanceHintManager* mgr = g_hint_mgr();
@@ -129,6 +134,7 @@ static void hint_init_for_tid(int32_t tid) {
   g_hint_session = g_hint_create(mgr, &tid, 1, target);
   if (g_hint_session) {
     g_hint_applied_ns = target;
+    if (g_hint_prefer_power_eff) g_hint_prefer_power_eff(g_hint_session, false);
     LOGI("display link: ADPF hint session active (target %lld ns)", (long long)target);
   }
 }
@@ -285,10 +291,13 @@ static void on_buffer_release(void* context, int fence) {
   }
   // At most the image reader's in-flight frames can be waiting on this path.
   pthread_t worker;
-  if (pthread_create(&worker, NULL, release_after_fence, frame) == 0) {
-    pthread_detach(worker);
-    return;
-  }
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  pthread_attr_setstacksize(&attr, 64 * 1024);
+  int created = pthread_create(&worker, &attr, release_after_fence, frame);
+  pthread_attr_destroy(&attr);
+  if (created == 0) return;
   abort_release(frame);
   free_release(frame);
 }
@@ -355,7 +364,7 @@ static void on_complete(void* context, ASurfaceTransactionStats* stats) {
 // queue policy: a faster guest (144 on a 120 Hz screen) would fill a FIFO.
 static pthread_mutex_t g_pace = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_committed = PTHREAD_COND_INITIALIZER;
-static int64_t g_pace_end, g_wait_ns;
+static int64_t g_pace_end, g_wait_ns, g_pace_period_ns;
 static int g_drag, g_matched;
 static uintptr_t g_ticket, g_pending;  // late commits must not unblock a newer transaction
 static void (*g_on_commit)(ASurfaceTransaction*, void*, ASurfaceTransaction_OnCommit);
@@ -364,9 +373,11 @@ static void pace(int64_t period_ns, int64_t duration_ns, int drag) {
   pthread_mutex_lock(&g_pace);
   const int64_t now = mono_ns();
   // A flick at the same rate continues the live drag, including its pending commit.
-  const int lift = !drag && g_drag && now < g_pace_end && period_ns == g_wait_ns;
+  const int lift = !drag && g_drag && now < g_pace_end && period_ns == g_pace_period_ns;
   const int matched = (drag && period_ns) || lift;
-  const int64_t wait_ns = matched ? period_ns : period_ns / 2;
+  // Cap matched wait at 75% of the refresh period (6.25 ms at 120 Hz) so a late SurfaceFlinger
+  // on_commit callback on LTPO panels cannot stall the listener across the next VSync latch.
+  const int64_t wait_ns = matched ? (period_ns * 3) / 4 : period_ns / 2;
   // Each MOVE extends the drag. Keep the previous frame's ticket and the listener's
   // original deadline across those renewals. A stop or a new pace cancels the wait.
   if (!wait_ns || matched != g_matched || wait_ns != g_wait_ns || now >= g_pace_end) {
@@ -375,6 +386,7 @@ static void pace(int64_t period_ns, int64_t duration_ns, int drag) {
   }
   g_drag = drag && period_ns;
   g_matched = matched;
+  g_pace_period_ns = period_ns;
   g_wait_ns = wait_ns;
   g_pace_end = wait_ns ? now + duration_ns : 0;
   pthread_mutex_unlock(&g_pace);
@@ -503,6 +515,7 @@ static void serve(int fd) {
   pthread_mutex_unlock(&g_client_lock);
   g_on_screen = 0;
   g_layer_shown = 0;
+  g_last_frame_ns = 0;
   send_showing();
   pthread_mutex_unlock(&g_lock);
   LOGI("display link: the host is here");
@@ -594,8 +607,26 @@ static void serve(int fd) {
           g_hint_update_target(g_hint_session, want) == 0)
         g_hint_applied_ns = want;
       if (g_hint_session && g_hint_report_work) {
-        int64_t dt = mono_ns() - t0;
-        if (dt > 0) g_hint_report_work(g_hint_session, dt);
+        int64_t now_ns = mono_ns();
+        int64_t dt = now_ns - t0;
+        int64_t target = g_hint_applied_ns > 0 ? g_hint_applied_ns : g_hint_target_ns;
+        int64_t report = dt;
+        if (g_last_frame_ns > 0) {
+          int64_t gap = now_ns - g_last_frame_ns;
+          if (gap > 250000000LL) {
+            // Wake from idle: request immediate headroom so PowerHAL boosts for the first frame.
+            if (report < target * 2) report = target * 2;
+          } else if (gap > 0 && gap < target * 4) {
+            // Active stream: avoid under-reporting ~0.2 ms apply time (which makes PowerHAL downclock).
+            int64_t floor_ns = (target * 3) / 4;
+            int64_t cap_ns = target * 2;
+            report = gap < floor_ns ? floor_ns : (gap > cap_ns ? cap_ns : gap);
+          }
+        } else if (report < target * 2) {
+          report = target * 2;
+        }
+        g_last_frame_ns = now_ns;
+        if (report > 0) g_hint_report_work(g_hint_session, report);
       }
       if (resized) tell_java(g_on_frame_size);
     } else {
@@ -684,7 +715,10 @@ static void pin_to_perf_cores(void) {
   CPU_ZERO(&want);
   for (int i = 0; i < npol; ++i)
     if (pols[i].khz > min_khz + min_khz / 20) CPU_OR(&want, &want, &pols[i].mask);
-  if (CPU_COUNT(&want) < 4) return;
+  // All-big 2+6 SoCs (Snapdragon 8 Elite / Oryon: 2x 4.32 GHz Prime + 6x 3.53 GHz Perf) have
+  // 2 Prime CPUs; pin this brief per-frame listener thread there as well as >= 4 P-core layouts.
+  const int min_want = (npol == 2 && min_khz >= 3000000L) ? 2 : 4;
+  if (CPU_COUNT(&want) < min_want) return;
   cpu_set_t cur, eff;
   if (sched_getaffinity(0, sizeof cur, &cur) != 0) return;
   CPU_AND(&eff, &want, &cur);
@@ -693,7 +727,7 @@ static void pin_to_perf_cores(void) {
 
 static void* listen_main(void* arg) {
   (void)arg;
-  setpriority(PRIO_PROCESS, 0, -8);
+  setpriority(PRIO_PROCESS, 0, -10);
   pin_to_perf_cores();
   pthread_mutex_lock(&g_lock);
   hint_init_for_tid((int32_t)syscall(SYS_gettid));

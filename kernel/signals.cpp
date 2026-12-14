@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "signals.h"
+#include "cpu_topo.h"
 
 #include <asm/sigcontext.h>
 #include <climits>
@@ -124,7 +125,7 @@ int g_nretired = 0;
 std::atomic<int> g_retired_lock{0};
 
 struct RetiredHold {
-  RetiredHold() { while (g_retired_lock.exchange(1, std::memory_order_acquire)) sched_yield(); }
+  RetiredHold() { cpu_topo::spin_lock_atomic(g_retired_lock); }
   ~RetiredHold() { g_retired_lock.store(0, std::memory_order_release); }
 };
 
@@ -302,7 +303,7 @@ int32_t translate_sender_pid(const siginfo_t* lsi) {
 }
 
 struct SigActHold {
-  SigActHold() { while (g_sigact_lock.exchange(1, std::memory_order_acquire)) sched_yield(); }
+  SigActHold() { cpu_topo::spin_lock_atomic(g_sigact_lock); }
   ~SigActHold() { g_sigact_lock.store(0, std::memory_order_release); }
 };
 

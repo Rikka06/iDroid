@@ -93,6 +93,16 @@ jobs:
 
           rm -rf /tmp/upstream.apk /tmp/upstream-unpack
 
+      - name: Build gpu-host from source (Xiaomi 15 Oryon / ADPF)
+        run: |
+          set -euo pipefail
+          scripts/gpu-sources.sh reims-vgpu
+          mkdir -p build/gpu/dist/lib build/gpu/dist/bin build/gpu/dist/include
+          cp build/gpu/host/lib/libreims_vgpu.so build/gpu/dist/lib/libreims_vgpu.so
+          cp build/gpu/host/bin/reims-vgpu-compile build/gpu/dist/bin/reims-vgpu-compile
+          cp work/src/reims-vgpu/crates/reims-vgpu-c/include/reims_vgpu.h build/gpu/dist/include/reims_vgpu.h
+          scripts/build-gpu.sh host
+
       - name: Build ikernel
         run: scripts/build.sh
 

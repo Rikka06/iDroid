@@ -31,6 +31,7 @@
 #include "bsd_lock.h"
 #include "bsd_fd.h"
 #include "commpage.h"
+#include "cpu_topo.h"
 #include "fileport.h"
 #include "hostlink.h"
 #include "identity.h"
@@ -885,9 +886,7 @@ constexpr int64_t kRwIdleSeconds = 10;  // XNU frees a queue nobody used for thi
 RwQueue g_rw_queues[kRwQueues];
 std::atomic<int> g_rw_lock{0};
 
-void rw_table_lock() {
-  while (g_rw_lock.exchange(1, std::memory_order_acquire)) sched_yield();
-}
+void rw_table_lock() { cpu_topo::spin_lock_atomic(g_rw_lock); }
 void rw_table_unlock() { g_rw_lock.store(0, std::memory_order_release); }
 
 // The lock's queue, made if it has none. Null when every queue has waiters.
@@ -1145,9 +1144,7 @@ Sys psynch_mutexdrop(uint64_t m) {
   return Sys::ok(0);
 }
 
-void ulock_waiters_lock() {
-  while (g_ulock_waiters_lock.exchange(1, std::memory_order_acquire)) sched_yield();
-}
+void ulock_waiters_lock() { cpu_topo::spin_lock_atomic(g_ulock_waiters_lock); }
 void ulock_waiters_unlock() { g_ulock_waiters_lock.store(0, std::memory_order_release); }
 
 void ulock_waiter_enter(uint64_t addr) {

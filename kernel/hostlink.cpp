@@ -2,6 +2,8 @@
 
 #include "signals.h"
 #include "hostlink.h"
+#include <sys/prctl.h>
+#include "cpu_topo.h"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -104,6 +106,8 @@ bool read_all(int fd, void* p, size_t n) {
 
 // Reads the client's input until it closes the connection.
 void* touch_main(void* arg) {
+  prctl(PR_SET_NAME, "touch-in", 0, 0, 0);
+  cpu_topo::boost_interactive(-8);
   PanelClient* client = static_cast<PanelClient*>(arg);
   const int fd = client->fd;
   uint8_t pkt[20];

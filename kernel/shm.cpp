@@ -4,6 +4,7 @@
 
 #include <fcntl.h>
 #include <linux/futex.h>
+#include <pthread.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -62,12 +63,42 @@ namespace {
 constexpr uint32_t kWaiters = FUTEX_WAITERS, kTid = FUTEX_TID_MASK;
 // How long a locker sleeps before it looks whether the owner still exists.
 constexpr long kOwnerCheckNs = 100 * 1000 * 1000;
-constexpr uint64_t kLookUs = 4;  // brief spin for short critical sections without starving preempted holders
+constexpr uint64_t kLookUs = 16;  // brief spin tuned for Oryon 2+6 coherent L2 big cores before futex sleep
 
 inline uint64_t ticks() {
+#if defined(__aarch64__)
   uint64_t t;
   asm volatile("mrs %0, cntvct_el0" : "=r"(t));
   return t;
+#else
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + ts.tv_nsec;
+#endif
+}
+
+std::atomic<uint32_t> g_tid_gen{1};
+thread_local uint32_t t_cached_tid = 0;
+thread_local uint32_t t_cached_gen = 0;
+
+void on_fork_child() {
+  g_tid_gen.fetch_add(1, std::memory_order_relaxed);
+  t_cached_tid = 0;
+  t_cached_gen = 0;
+}
+
+inline uint32_t fast_tid() {
+  static const bool registered = [] {
+    pthread_atfork(nullptr, nullptr, on_fork_child);
+    return true;
+  }();
+  (void)registered;
+  const uint32_t gen = g_tid_gen.load(std::memory_order_relaxed);
+  if (__builtin_expect(t_cached_gen != gen || t_cached_tid == 0, 0)) {
+    t_cached_tid = static_cast<uint32_t>(gettid());
+    t_cached_gen = gen;
+  }
+  return t_cached_tid;
 }
 inline uint64_t tick_rate() { return commpage::host_frequency(); }
 
@@ -88,8 +119,10 @@ bool thread_alive(uint32_t tid) {
 
 }  // namespace
 
+void reset_after_fork() { on_fork_child(); }
+
 void Lock::lock() {
-  uint32_t tid = static_cast<uint32_t>(gettid());
+  uint32_t tid = fast_tid();
   bool waited = false, looked = false;
   while (true) {
     uint32_t v = s_.load(std::memory_order_relaxed);

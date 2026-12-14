@@ -2,6 +2,8 @@
 
 #include "identity.h"
 #include "iokit.h"
+#include <sys/prctl.h>
+#include "cpu_topo.h"
 
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -1474,6 +1476,8 @@ void frames_note(uint64_t taken_ms, uint64_t queued_ms) {
 }
 
 void* show_swaps(void*) {
+  prctl(PR_SET_NAME, "show-swaps", 0, 0, 0);
+  cpu_topo::boost_prime(-10);
   std::vector<SwapEvent> shown;  // the signals of the swap on the glass
   bool settle = false;
   for (;;) {

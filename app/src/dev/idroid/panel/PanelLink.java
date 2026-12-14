@@ -134,7 +134,7 @@ final class PanelLink {
             }
         }
         if (refresh) sensors.refreshOrientation();
-        sendInput(true, nanos, packet(trackpad ? TRACKPAD : TOUCH).putInt(finger).putInt(phase).putFloat(x).putFloat(y));
+        sendInput(true, nanos, packet20(trackpad ? TRACKPAD : TOUCH, finger, phase, Float.floatToRawIntBits(x), Float.floatToRawIntBits(y)));
     }
 
     /** An Apple Pencil stylus pose and sample (hostlink.h), taken at `nanos` of the monotonic clock. */
@@ -207,10 +207,31 @@ final class PanelLink {
         sendInput(false, 0, packet);
     }
 
+    private static byte[] packet20(int w0, int w1, int w2, int w3, int w4) {
+        byte[] b = new byte[20];
+        putIntLE(b, 0, w0);
+        putIntLE(b, 4, w1);
+        putIntLE(b, 8, w2);
+        putIntLE(b, 12, w3);
+        putIntLE(b, 16, w4);
+        return b;
+    }
+
+    private static void putIntLE(byte[] b, int off, int v) {
+        b[off] = (byte) v;
+        b[off + 1] = (byte) (v >>> 8);
+        b[off + 2] = (byte) (v >>> 16);
+        b[off + 3] = (byte) (v >>> 24);
+    }
+
     private void sendInput(boolean hasTime, long nanos, ByteBuffer packet) {
+        sendInput(hasTime, nanos, packet.array());
+    }
+
+    private void sendInput(boolean hasTime, long nanos, byte[] payload) {
         synchronized (queueLock) {
             if (!running || socket == null) return;
-            outbox.enqueueInput(hasTime, nanos, packet.array());
+            outbox.enqueueInput(hasTime, nanos, payload);
             queueLock.notify();
         }
     }
@@ -225,6 +246,8 @@ final class PanelLink {
     }
 
     private void readLoop() {
+        try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY); }
+        catch (Throwable ignored) { }
         ByteBuffer pixels = null;
         byte[] header = new byte[16];
         while (running) {
@@ -232,6 +255,8 @@ final class PanelLink {
             try (Socket s = new Socket()) {
                 s.connect(new InetSocketAddress("127.0.0.1", port), 1000);
                 s.setTcpNoDelay(true);
+                s.setSendBufferSize(65536);
+                s.setReceiveBufferSize(65536);
                 synchronized (this) {  // a new server has no time for the touches yet
                     if (!running) break;
                     synchronized (queueLock) {
@@ -286,6 +311,8 @@ final class PanelLink {
     }
 
     private void writeLoop() {
+        try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY); }
+        catch (Throwable ignored) { }
         byte[] batch = new byte[1024];
         while (true) {
             int len;

@@ -14,6 +14,7 @@
 #include <cstring>
 #include <ctime>
 
+#include "cpu_topo.h"
 #include "darwin.h"
 #include "log.h"
 #include "signals.h"
@@ -98,6 +99,7 @@ struct Worker {
   Worker* next_idle = nullptr;
   uint64_t serving_wl = 0;
   bool constrained = false;  // counted in g_constrained while it runs its request
+  int cur_nice = 99;         // cached Linux nice for QoS mapping
 };
 
 Lock g_wq_lock;
@@ -319,7 +321,9 @@ void park_until_request(Worker* w) {
 
 bool wq_start_regs(Worker* w, uint32_t flags, GuestRegs* r) {
   if (!flags) flags = w->req.upcall_flags;
-  return wq_regs(*w, flags, false, r);
+  if (!wq_regs(*w, flags, false, r)) return false;
+  cpu_topo::apply_worker_qos(flags, w->cur_nice);
+  return true;
 }
 
 void restart(trap::Ctx& c, const GuestRegs& r) {
@@ -345,6 +349,7 @@ bool park_worker(trap::Ctx& c, uint64_t changes, int nchanges, bool kevent_threa
   if (workloop) {
     // Same workloop again if it still has work (its changes applied first).
     if (wq_regs(*w, w->req.upcall_flags | kFlagWorkloop | kFlagKevent, true, &r, changes, nchanges)) {
+      cpu_topo::apply_worker_qos(w->req.upcall_flags, w->cur_nice);
       restart(c, r);
       return true;
     }
@@ -354,11 +359,13 @@ bool park_worker(trap::Ctx& c, uint64_t changes, int nchanges, bool kevent_threa
       sync_worker_port(c.th, w);
       if (wq_regs(*w, w->req.upcall_flags, true, &r)) break;
     }
+    cpu_topo::apply_worker_qos(w->req.upcall_flags, w->cur_nice);
     restart(c, r);
     return true;
   }
   if (kevent_thread && wq_regs(*w, w->req.upcall_flags | kFlagKevent, true, &r, changes, nchanges)) {
     // more events of the same kind: deliver at once
+    cpu_topo::apply_worker_qos(w->req.upcall_flags, w->cur_nice);
     restart(c, r);
     return true;
   }
@@ -371,6 +378,7 @@ bool park_worker(trap::Ctx& c, uint64_t changes, int nchanges, bool kevent_threa
     sync_worker_port(c.th, w);
     if (wq_regs(*w, w->req.upcall_flags, true, &r)) break;
   }
+  cpu_topo::apply_worker_qos(w->req.upcall_flags, w->cur_nice);
   restart(c, r);
   return true;
 }

@@ -292,6 +292,18 @@ idroid_guest_store32:
     .type idroid_guest_cas32, %function
 idroid_guest_cas32:
     ldr w3, [x1]
+#ifdef __ARM_FEATURE_ATOMICS
+    mov w4, w3
+    casal w4, w2, [x0]
+idroid_guest_word_fault_hi:
+    cmp w4, w3
+    b.ne 2f
+    mov w0, #1
+    ret
+2:  str w4, [x1]
+    mov w0, #0
+    ret
+#else
 1:  ldaxr w4, [x0]
     cmp w4, w3
     b.ne 2f
@@ -304,6 +316,7 @@ idroid_guest_word_fault_hi:
     str w4, [x1]
     mov w0, #0
     ret
+#endif
 idroid_guest_word_recover:
     clrex
     mov w0, #-1

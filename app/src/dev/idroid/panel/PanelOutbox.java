@@ -2,8 +2,6 @@
 
 package dev.idroid.panel;
 
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.util.ArrayDeque;
 
 /**
@@ -73,8 +71,9 @@ final class PanelOutbox {
             }
             q.pollFirst();
             if (emitTime) {
-                ByteBuffer.wrap(batch, len, TIME_SIZE).order(ByteOrder.LITTLE_ENDIAN)
-                        .putInt(TIME).putLong(next.nanos).putLong(0);
+                putIntLE(batch, len, TIME);
+                putLongLE(batch, len + 4, next.nanos);
+                putLongLE(batch, len + 12, 0L);
                 len += TIME_SIZE;
                 sentTime = next.nanos;
             }
@@ -82,5 +81,23 @@ final class PanelOutbox {
             len += next.payload.length;
         }
         return len;
+    }
+
+    private static void putIntLE(byte[] b, int off, int v) {
+        b[off] = (byte) v;
+        b[off + 1] = (byte) (v >>> 8);
+        b[off + 2] = (byte) (v >>> 16);
+        b[off + 3] = (byte) (v >>> 24);
+    }
+
+    private static void putLongLE(byte[] b, int off, long v) {
+        b[off] = (byte) v;
+        b[off + 1] = (byte) (v >>> 8);
+        b[off + 2] = (byte) (v >>> 16);
+        b[off + 3] = (byte) (v >>> 24);
+        b[off + 4] = (byte) (v >>> 32);
+        b[off + 5] = (byte) (v >>> 40);
+        b[off + 6] = (byte) (v >>> 48);
+        b[off + 7] = (byte) (v >>> 56);
     }
 }

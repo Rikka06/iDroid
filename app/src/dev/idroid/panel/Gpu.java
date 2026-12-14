@@ -380,7 +380,7 @@ final class Gpu {
         b.environment().put("HOME", dir.getPath());
         b.environment().put("XDG_CACHE_HOME", new File(dir, ".cache").getPath());
         b.environment().put("MESA_SHADER_CACHE_DIR", mesaCache.getPath());
-        b.environment().put("MESA_SHADER_CACHE_MAX_SIZE", "512M");
+        b.environment().put("MESA_SHADER_CACHE_MAX_SIZE", "1G");
         if (small) b.environment().put("M2V_SMALL_FLOOR", "1");
         b.environment().put("TMPDIR", new File(dir, "tmp").getPath());
         return b.start();

@@ -290,8 +290,13 @@ bool peer_gone(int fd) {
 // process's one session and times each frame from the compositor's swap to the window's picture.
 struct GpuPerf {
   bool has_p_cores = false;
+  bool all_big_2plus6 = false;
+  bool has_inherited = false;
   int p_cpus = 0;
+  int perf_cpus = 0;
+  cpu_set_t inherited_mask{};
   cpu_set_t p_mask{};
+  cpu_set_t perf_mask{};
   std::mutex lock;  // one look at /proc at a time
   // Under lock: each thread already given render priority, by the name it had: a thread whose
   // TID the kernel gives to another is not mistaken for the one that had it.
@@ -299,7 +304,11 @@ struct GpuPerf {
   std::chrono::steady_clock::time_point placed_at_{};  // under lock: the last full scan
 
   void init() {
-    // Detect P-cores (all clusters faster than the lowest-frequency efficiency cluster).
+    if (sched_getaffinity(0, sizeof inherited_mask, &inherited_mask) == 0 &&
+        CPU_COUNT(&inherited_mask) > 0)
+      has_inherited = true;
+    // Detect P-cores (clusters faster than the lowest-frequency cluster) as well as all-big
+    // 2+6 topologies (e.g. Snapdragon 8 Elite / Oryon: 2x 4.32 GHz Prime + 6x 3.53 GHz Perf).
     struct Pol { long max_khz; cpu_set_t mask; int count; };
     Pol pols[16]{};
     int npol = 0;
@@ -350,25 +359,39 @@ struct GpuPerf {
     }
     if (npol >= 2 && max_khz > min_khz + min_khz / 10) {
       CPU_ZERO(&p_mask);
+      CPU_ZERO(&perf_mask);
       for (int i = 0; i < npol; ++i) {
-        if (pols[i].max_khz <= min_khz + min_khz / 20) continue;
+        const bool is_fast = pols[i].max_khz > min_khz + min_khz / 20;
+        cpu_set_t& dst = is_fast ? p_mask : perf_mask;
+        int& dst_count = is_fast ? p_cpus : perf_cpus;
         for (int c = 0; c < CPU_SETSIZE; ++c) {
-          if (CPU_ISSET(c, &pols[i].mask) && !CPU_ISSET(c, &p_mask)) {
-            CPU_SET(c, &p_mask);
-            ++p_cpus;
+          if (CPU_ISSET(c, &pols[i].mask) && !CPU_ISSET(c, &dst)) {
+            CPU_SET(c, &dst);
+            ++dst_count;
           }
         }
       }
-      has_p_cores = (p_cpus >= 4);
+      all_big_2plus6 = (npol == 2 && min_khz >= 3000000L && p_cpus >= 2 && perf_cpus >= 4);
+      has_p_cores = (p_cpus >= 4) || all_big_2plus6;
     }
+  }
+
+  bool set_tid_mask(int32_t tid, const cpu_set_t& want) {
+    cpu_set_t eff{};
+    if (has_inherited) {
+      CPU_AND(&eff, &want, &inherited_mask);
+    } else {
+      eff = want;
+    }
+    if (CPU_COUNT(&eff) == 0) return true;
+    return sched_setaffinity(tid, sizeof eff, &eff) == 0;
   }
 
   // Whether the thread took the whole placement: a process Android has restricted to another
   // CPU set can refuse the affinity, and a refusal is retried by the next scan.
-  bool boost_tid(int32_t tid, int nice_val, bool pin_p) {
+  bool boost_tid(int32_t tid, int nice_val, const cpu_set_t* mask) {
     bool placed = setpriority(PRIO_PROCESS, static_cast<id_t>(tid), nice_val) == 0;
-    if (pin_p && has_p_cores)
-      placed = sched_setaffinity(tid, sizeof p_mask, &p_mask) == 0 && placed;
+    if (mask) placed = set_tid_mask(tid, *mask) && placed;
     return placed;
   }
 
@@ -399,12 +422,24 @@ struct GpuPerf {
         ssize_t n = read(fd, comm, sizeof comm - 1);
         close(fd);
         if (n <= 0) continue;
-        if (strncmp(comm, "reims-vgpu.wind", 15) == 0 || strncmp(comm, "m2v-submit", 10) == 0 ||
-            strncmp(comm, "m2v-complete", 12) == 0 || strncmp(comm, "gpu-service", 11) == 0 ||
-            strncmp(comm, "display-link", 12) == 0) {
+        const bool is_prime_frame = strncmp(comm, "reims-vgpu.wind", 15) == 0 ||
+                                    strncmp(comm, "m2v-submit", 10) == 0 ||
+                                    strncmp(comm, "m2v-complete", 12) == 0;
+        const bool is_aux_frame = strncmp(comm, "gpu-service", 11) == 0 ||
+                                  strncmp(comm, "display-link", 12) == 0;
+        const bool is_shader_worker = strncmp(comm, "reims-vgpu.grap", 15) == 0;
+        if (is_prime_frame || is_aux_frame || (all_big_2plus6 && is_shader_worker)) {
           auto it = boosted_.find(tid);
           if (it != boosted_.end() && it->second == comm) continue;
-          if (boost_tid(tid, -8, true)) boosted_[tid] = comm;
+          bool ok = false;
+          if (all_big_2plus6) {
+            if (is_prime_frame) ok = boost_tid(tid, -10, &p_mask);
+            else if (is_aux_frame) ok = boost_tid(tid, -8, nullptr);
+            else ok = boost_tid(tid, 4, &perf_mask);
+          } else {
+            ok = boost_tid(tid, -8, has_p_cores ? &p_mask : nullptr);
+          }
+          if (ok) boosted_[tid] = comm;
         }
       }
       closedir(d);

@@ -9,6 +9,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 add_compile_options(-Wall -Wextra -Wno-unused-parameter -fno-exceptions -fno-rtti
                     -fno-stack-protector -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0)
+# Xiaomi 15 / Snapdragon 8 Elite (Qualcomm Oryon ARMv9.2-A): enable ARMv8.6-A + LSE atomics + Crypto + ThinLTO.
+if(ANDROID AND CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+  add_compile_options(-march=armv8.6-a+crypto -O3 -ffunction-sections -fdata-sections
+                      $<$<COMPILE_LANGUAGE:CXX>:-flto=thin>)
+endif()
 
 add_executable(ikernel
   kernel/main.cpp
@@ -54,4 +59,8 @@ add_executable(ikernel
   kernel/kevent.cpp
 )
 target_include_directories(ikernel PRIVATE kernel)
-target_link_options(ikernel PRIVATE -static)
+if(ANDROID AND CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+  target_link_options(ikernel PRIVATE -static -flto=thin -Wl,--gc-sections)
+else()
+  target_link_options(ikernel PRIVATE -static)
+endif()

@@ -63,6 +63,7 @@ class FrameHint {
   using CloseSession = void (*)(void* session);
   using SetThreads = int (*)(void* session, const pid_t* tids, size_t size);
   using MaxThreads = int (*)(void* manager);
+  using PreferPowerEfficiency = int (*)(void* session, bool enabled);
 
  public:
   // What a thread is, for the fallback ranking: the window that draws the frame, a thread
@@ -83,6 +84,7 @@ class FrameHint {
     CloseSession close = nullptr;
     SetThreads set_threads = nullptr;
     MaxThreads max_threads = nullptr;
+    PreferPowerEfficiency prefer_power_efficiency = nullptr;
   };
 
   // `say` writes a line of the host's log.
@@ -177,6 +179,9 @@ class FrameHint {
     seams_.report = reinterpret_cast<ReportActual>(dlsym(lib, "APerformanceHint_reportActualWorkDuration"));
     seams_.close = reinterpret_cast<CloseSession>(dlsym(lib, "APerformanceHint_closeSession"));
     seams_.set_threads = reinterpret_cast<SetThreads>(dlsym(lib, "APerformanceHint_setThreads"));
+    // Introduced in API 35 (Android 15): disable power-efficiency bias for interactive frame sessions.
+    seams_.prefer_power_efficiency =
+        reinterpret_cast<PreferPowerEfficiency>(dlsym(lib, "APerformanceHint_setPreferPowerEfficiency"));
     // Introduced in API 36.
     seams_.max_threads =
         reinterpret_cast<MaxThreads>(dlsym(lib, "APerformanceHint_getMaxGraphicsPipelineThreadsCount"));
@@ -256,6 +261,7 @@ class FrameHint {
     } else {
       session_ = seams_.create(manager_, want.data(), count, target_ns_ ? target_ns_ : kSecondNs / 60);
       if (!session_) return false;
+      if (seams_.prefer_power_efficiency) seams_.prefer_power_efficiency(session_, false);
     }
     tids_.assign(want.begin(), want.begin() + count);
     std::sort(tids_.begin(), tids_.end());

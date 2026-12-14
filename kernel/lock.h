@@ -24,6 +24,19 @@ class Lock {
   void lock() {
     int c = 0;
     if (__builtin_expect(s_.compare_exchange_strong(c, 1, std::memory_order_acquire), 1)) return;
+    // Brief adaptive spin before futex sleep avoids kernel transitions on microsecond
+    // critical sections across fast coherent big cores (e.g. Oryon 2+6).
+    for (int i = 0; i < 128; ++i) {
+#if defined(__aarch64__)
+      asm volatile("yield" ::: "memory");
+#elif defined(__x86_64__) || defined(__i386__)
+      __builtin_ia32_pause();
+#endif
+      if (s_.load(std::memory_order_relaxed) == 0) {
+        c = 0;
+        if (s_.compare_exchange_weak(c, 1, std::memory_order_acquire)) return;
+      }
+    }
     if (c != 2) c = s_.exchange(2, std::memory_order_acquire);
     int waits = 0;
     while (c != 0) {

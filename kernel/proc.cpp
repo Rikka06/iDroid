@@ -30,6 +30,7 @@
 #include <string_view>
 
 #include "commpage.h"
+#include "cpu_topo.h"
 #include "darwin.h"
 #include "ipc.h"
 #include "kevent.h"
@@ -66,7 +67,10 @@ pid_t fork_guest() {
   trap::necp_before_fork();
   pid_t child = ::fork();
   const int saved_errno = errno;
-  if (child == 0) path::fork_child();
+  if (child == 0) {
+    shm::reset_after_fork();
+    path::fork_child();
+  }
   trap::necp_after_fork();
   fileport::after_fork(child == 0);
   hostlink::wifi_after_fork(child == 0);
@@ -376,8 +380,10 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
   {
     // The host thread name shows the guest program in ps/top (15 characters).
     const char* base = strrchr(path_buf, '/');
-    prctl(PR_SET_NAME, base ? base + 1 : path_buf, 0, 0, 0);
-    log_program(base ? base + 1 : path_buf);
+    const char* prog = base ? base + 1 : path_buf;
+    prctl(PR_SET_NAME, prog, 0, 0, 0);
+    cpu_topo::apply_process_profile(prog);
+    log_program(prog);
   }
 
   ILOG(kLoad, "exec %s: fd0 %s", path_buf, fcntl(0, F_GETFD) >= 0 ? "open" : "closed");
