@@ -257,6 +257,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 Settings.Global.getUriFor("low_power"), false, saverObserver);
         int hz = requestedHz;
         if (hz > 0) onRefreshRate(hz);
+        else applyRateNow();
     }
 
     @Override
@@ -1079,12 +1080,22 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         return pm != null && pm.isPowerSaveMode();
     }
 
-    /** The rate to ask for now: `requestedHz`, capped at the saver rate (60 Hz) under saver. */
+    /** The rate to ask for now: `requestedHz` (or forced 120 Hz before guest reports), capped under saver. */
     private int effectiveHz(boolean saver) {
-        if (!saver) return requestedHz;
+        if (!saver) {
+            if (requestedHz > 0) return requestedHz;
+            if (Gpu.RefreshMode.current(getContext()) == Gpu.RefreshMode.FORCE_120)
+                return Math.round(Gpu.maxPanelRate(getContext(), 120f));
+            return 0;
+        }
         int hz = Math.round(Gpu.allowedRate(getContext(), true));
         if (hz < 10) hz = 60;
         return requestedHz > 0 ? Math.min(hz, requestedHz) : hz;
+    }
+
+    /** Re-asserts the display refresh rate when the activity resumes or regains focus. */
+    void reapplyRefreshRate() {
+        applyRateNow();
     }
 
     /** Asks for the rate the display allows now. Any thread. */
@@ -1094,7 +1105,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         applyRate(effectiveHz(saver));
     }
 
-    /** Asks for `hz`: the layer's rate at once, the window's mode on the main thread. */
+    /** Asks for `hz`: the layer's rate at once, the window's mode and preferred rate on the main thread. */
+    @SuppressWarnings("deprecation")
     private void applyRate(int hz) {
         if (hz <= 0) return;
         DisplayLink.frameRate(this, hz);
@@ -1114,8 +1126,17 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             if (best == null) return;
             Window window = ((Activity) getContext()).getWindow();
             WindowManager.LayoutParams attrs = window.getAttributes();
-            if (attrs.preferredDisplayModeId == best.getModeId()) return;
-            attrs.preferredDisplayModeId = best.getModeId();
+            boolean changed = false;
+            if (attrs.preferredDisplayModeId != best.getModeId()) {
+                attrs.preferredDisplayModeId = best.getModeId();
+                changed = true;
+            }
+            float prefRate = best.getRefreshRate();
+            if (attrs.preferredRefreshRate != prefRate) {
+                attrs.preferredRefreshRate = prefRate;
+                changed = true;
+            }
+            if (!changed) return;
             window.setAttributes(attrs);
         });
     }

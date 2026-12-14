@@ -474,19 +474,26 @@ final class Gpu {
         // Settings' refresh rate lowers that rate, for this boot, the same way: the guest then
         // paces its frames at the limit and PanelView asks the panel for its reported rate.
         // Keep 60 Hz on small-floor GPUs (e.g. 2-core Mali-G57) so high-refresh panels do not saturate them.
-        float allowed = allowedRate(c, small);
-        int limit = RefreshMode.current(c).hz;
-        if (limit > 0 && allowed > limit) allowed = limit;
+        RefreshMode mode = RefreshMode.current(c);
+        float allowed;
+        if (mode == RefreshMode.FORCE_120 && !small) {
+            allowed = maxPanelRate(c, 120f);
+        } else {
+            allowed = allowedRate(c, small);
+            int limit = mode.hz;
+            if (limit > 0 && allowed > limit) allowed = limit;
+        }
         if (allowed >= 10) Collections.addAll(o, "--refresh", String.valueOf(Math.round(allowed)));
         return o;
     }
 
     /**
-     * The refresh rate Settings gives iOS from the next boot: as fast as the screen allows, or
-     * lowered to 60 or 30 Hz (steadier motion and less battery; the least work for a slow
-     * processor). The one source of the guest's --refresh, with allowedRate.
+     * The refresh rate Settings gives iOS from the next boot: forced 120 Hz (bypassing vendor
+     * 60 Hz caps such as HyperOS night/dynamic limits), as fast as the screen allows, or lowered
+     * to 60 or 30 Hz. The one source of the guest's --refresh, with allowedRate / maxPanelRate.
      */
     enum RefreshMode {
+        FORCE_120(R.string.settings_refresh_120, R.string.settings_refresh_120_detail, 120),
         AUTO(R.string.settings_refresh_auto, R.string.settings_refresh_auto_detail, 0),
         HZ60(R.string.settings_refresh_60, R.string.settings_refresh_60_detail, 60),
         HZ30(R.string.settings_refresh_30, R.string.settings_refresh_30_detail, 30);
@@ -496,7 +503,7 @@ final class Gpu {
         private static final String LEGACY_CAP_60 = "cap-60hz";
         final int label;
         final int detail;
-        /** The limit in Hz; 0 for none. */
+        /** The target/limit in Hz; 0 for Auto. */
         final int hz;
 
         RefreshMode(int label, int detail, int hz) {
@@ -508,9 +515,9 @@ final class Gpu {
         static RefreshMode current(Context c) {
             android.content.SharedPreferences prefs = c.getSharedPreferences("panel", Context.MODE_PRIVATE);
             String saved = prefs.getString(PREF, null);
-            if (saved == null) return prefs.getBoolean(LEGACY_CAP_60, false) ? HZ60 : AUTO;
+            if (saved == null) return prefs.getBoolean(LEGACY_CAP_60, false) ? HZ60 : FORCE_120;
             try { return valueOf(saved); }
-            catch (IllegalArgumentException e) { return AUTO; }
+            catch (IllegalArgumentException e) { return FORCE_120; }
         }
 
         void save(Context c) {
@@ -519,11 +526,37 @@ final class Gpu {
     }
 
     /**
+     * Highest supported refresh rate at the current display resolution up to `cap`,
+     * ignoring system `peak_refresh_rate` caps (e.g. HyperOS night or LTPO 60 Hz caps).
+     */
+    static float maxPanelRate(Context c, float cap) {
+        Display d = Device.current(c) == Device.MAC ? MacExternalDisplay.pickDisplay(c) : null;
+        if (d == null) {
+            DisplayManager dm = c.getSystemService(DisplayManager.class);
+            d = dm != null ? dm.getDisplay(Display.DEFAULT_DISPLAY) : null;
+        }
+        if (d == null) return cap;
+        Display.Mode now = d.getMode();
+        if (now == null) return cap;
+        float best = 0;
+        for (Display.Mode m : d.getSupportedModes()) {
+            if (m.getPhysicalWidth() == now.getPhysicalWidth()
+                    && m.getPhysicalHeight() == now.getPhysicalHeight()
+                    && m.getRefreshRate() <= cap + 1f) {
+                best = Math.max(best, m.getRefreshRate());
+            }
+        }
+        return best >= 10f ? best : Math.min(now.getRefreshRate(), cap);
+    }
+
+    /**
      * ikernel's --refresh for a boot that draws on the CPU, where options() is not used: the
      * limit where it is under what the screen allows, otherwise 0, nothing to pass.
      */
     static int limitedRate(Context c) {
-        int limit = RefreshMode.current(c).hz;
+        RefreshMode mode = RefreshMode.current(c);
+        if (mode == RefreshMode.FORCE_120) return 0;
+        int limit = mode.hz;
         return limit > 0 && allowedRate(c, false) > limit ? limit : 0;
     }
 

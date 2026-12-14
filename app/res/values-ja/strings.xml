@@ -211,6 +211,8 @@
     <string name="settings_mac_trackpad">トラックパッド</string>
     <string name="settings_mac_touch_external">macOS を外部ディスプレイに表示しているときは、この端末がトラックパッドになります。</string>
     <string name="settings_refresh">リフレッシュレート</string>
+    <string name="settings_refresh_120">120 Hz 固定</string>
+    <string name="settings_refresh_120_detail">120 Hz 固定：システムの 60 Hz 制限を回避して 120 Hz で描画します</string>
     <string name="settings_refresh_auto">自動</string>
     <string name="settings_refresh_auto_detail">自動：この画面のリフレッシュレートに合わせて描画します</string>
     <string name="settings_refresh_60">60 Hz</string>

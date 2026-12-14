@@ -211,6 +211,8 @@
     <string name="settings_mac_trackpad">Trackpad</string>
     <string name="settings_mac_touch_external">When macOS is shown on an external screen, this device acts as a trackpad.</string>
     <string name="settings_refresh">Refresh rate</string>
+    <string name="settings_refresh_120">Force 120 Hz</string>
+    <string name="settings_refresh_120_detail">Force 120 Hz: bypasses system 60 Hz caps where the panel supports 120 Hz</string>
     <string name="settings_refresh_auto">Auto</string>
     <string name="settings_refresh_auto_detail">Auto: draws as fast as this screen refreshes</string>
     <string name="settings_refresh_60">60 Hz</string>

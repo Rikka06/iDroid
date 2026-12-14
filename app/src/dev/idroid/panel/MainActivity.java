@@ -592,6 +592,7 @@ public final class MainActivity extends Activity {
         if (panel != null && !isInPictureInPictureMode()) openCameraLink();
         updatePip();
         WindowBrightness.apply(this);
+        if (panel != null) panel.reapplyRefreshRate();
         applyImmersiveMode();
     }
 
@@ -645,6 +646,7 @@ public final class MainActivity extends Activity {
         if (hasFocus) {
             if (decor != null) decor.removeCallbacks(releaseModifiersIfUnfocused);
             WindowBrightness.apply(this);
+            if (panel != null) panel.reapplyRefreshRate();
             if (pendingQuickActions) {
                 pendingQuickActions = false;
                 quickActions.show();

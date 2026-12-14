@@ -30,6 +30,7 @@
         android:allowBackup="false"
         android:extractNativeLibs="true"
         android:enableOnBackInvokedCallback="true"
+        android:appCategory="game"
         android:theme="@style/Panel">
         <activity
             android:name=".MainActivity"
