@@ -116,6 +116,8 @@ jobs:
           SHORT_SHA="$(git rev-parse --short HEAD)"
           APK_NAME="iDroid-${SAFE_BRANCH}-${SHORT_SHA}"
           mkdir -p out
+          BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          "$BT/aapt2" dump badging build/apk/idroid.apk | grep -E "^(package:|application-label:|launchable-activity:)"
           cp build/apk/idroid.apk "out/${APK_NAME}.apk"
           (cd out && sha256sum "${APK_NAME}.apk" | tee "${APK_NAME}.apk.sha256")
           echo "APK_NAME=${APK_NAME}" >> "$GITHUB_ENV"
