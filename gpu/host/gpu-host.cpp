@@ -395,6 +395,11 @@ struct GpuPerf {
     return placed;
   }
 
+  bool boost_tid(int32_t tid, int nice_val, bool pin_p) {
+    const cpu_set_t* mask = (pin_p && has_p_cores && !all_big_2plus6) ? &p_mask : nullptr;
+    return boost_tid(tid, nice_val, mask);
+  }
+
   // Each thread of this process whose work is a frame's: its window draw, its submissions and
   // their completions, its service thread and its display relay. Never "reims-vgpu.grap": Linux
   // truncates a thread's comm to 15 bytes, so the background shader compile pool
