@@ -1,0 +1,153 @@
+name: Fork APK Build
+
+on:
+  push:
+    branches-ignore: [main]
+    paths-ignore: ['site/**', '**/*.md', '.github/ISSUE_TEMPLATE/**']
+  workflow_dispatch:
+    inputs:
+      upstream_apk_url:
+        description: 'Upstream APK URL providing prebuilt Xcode/GPU assets'
+        required: false
+        default: 'https://github.com/tiann/iDroid/releases/download/beta/iDroid-beta.apk'
+
+concurrency:
+  group: fork-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      NDK_VERSION: 29.0.14206865
+      UPSTREAM_APK_URL: ${{ github.event.inputs.upstream_apk_url || 'https://github.com/tiann/iDroid/releases/download/beta/iDroid-beta.apk' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Android NDK & SDK tools
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          [ -d "$NDK" ] || yes | "$SDKMANAGER" "ndk;$NDK_VERSION" >/dev/null
+          test -d "$NDK"
+          echo "ANDROID_NDK=$NDK" >> "$GITHUB_ENV"
+          JAR="$ANDROID_HOME/platforms/android-36/android.jar"
+          [ -f "$JAR" ] || yes | "$SDKMANAGER" "platforms;android-36" >/dev/null
+          test -f "$JAR"
+          command -v ninja >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q ninja-build; }
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/fwprep/go.mod
+          cache-dependency-path: tools/fwprep/go.sum
+
+      - name: Seed prebuilt Xcode guest & GPU binaries from upstream APK
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o /tmp/upstream.apk "$UPSTREAM_APK_URL"
+          mkdir -p /tmp/upstream-unpack
+          unzip -q /tmp/upstream.apk 'assets/*' 'lib/arm64-v8a/*' -d /tmp/upstream-unpack
+
+          mkdir -p \
+            build/gpu/host/bin \
+            build/gpu/host/lib \
+            build/gpu/driver \
+            build/gpu/bundle \
+            build/gpu/bundle-watch \
+            build/gpu/bundle-mac \
+            build/camera \
+            build/guest-audio \
+            build/guest-audio-mac \
+            build/guest-installer/share \
+            build/guest-dns \
+            build/guest-location
+
+          # Prebuilt host GPU libraries & Turnip/hook drivers (unmodified in app/kernel branches)
+          cp /tmp/upstream-unpack/lib/arm64-v8a/libgpuhost.so build/gpu/host/bin/gpu-host
+          cp /tmp/upstream-unpack/lib/arm64-v8a/libreims_vgpu.so build/gpu/host/lib/libreims_vgpu.so
+          cp /tmp/upstream-unpack/lib/arm64-v8a/libreims_vgpu_compile.so build/gpu/host/bin/reims-vgpu-compile
+          for lib in libvulkan_freedreno.so libvulkan_panfrost.so libidroid_vulkan.so \
+                     libfile_redirect_hook.so libgsl_alloc_hook.so libhook_impl.so libmain_hook.so; do
+            [ -f "/tmp/upstream-unpack/lib/arm64-v8a/$lib" ] && cp "/tmp/upstream-unpack/lib/arm64-v8a/$lib" build/gpu/driver/
+          done
+          touch build/gpu/driver/LICENSES.txt
+
+          # Prebuilt Xcode Mach-O bundles, drivers, daemons & Share extension
+          [ -d /tmp/upstream-unpack/assets/gpu/reims-graphics.bundle ] && cp -R /tmp/upstream-unpack/assets/gpu/reims-graphics.bundle build/gpu/bundle/
+          [ -d /tmp/upstream-unpack/assets/gpu-watch/reims-graphics.bundle ] && cp -R /tmp/upstream-unpack/assets/gpu-watch/reims-graphics.bundle build/gpu/bundle-watch/
+          [ -d /tmp/upstream-unpack/assets/gpu-mac/reims-graphics.bundle ] && cp -R /tmp/upstream-unpack/assets/gpu-mac/reims-graphics.bundle build/gpu/bundle-mac/
+          [ -f /tmp/upstream-unpack/assets/camera/ISP.mediacapture ] && cp /tmp/upstream-unpack/assets/camera/ISP.mediacapture build/camera/
+          [ -d /tmp/upstream-unpack/assets/audio/iDroidAudio.driver ] && cp -R /tmp/upstream-unpack/assets/audio/iDroidAudio.driver build/guest-audio/
+          [ -d /tmp/upstream-unpack/assets/audio-mac/iDroidAudio.driver ] && cp -R /tmp/upstream-unpack/assets/audio-mac/iDroidAudio.driver build/guest-audio-mac/
+          [ -f /tmp/upstream-unpack/assets/daemons/idroid-installd ] && cp /tmp/upstream-unpack/assets/daemons/idroid-installd build/guest-installer/
+          [ -f /tmp/upstream-unpack/assets/daemons/idroid-dns ] && cp /tmp/upstream-unpack/assets/daemons/idroid-dns build/guest-dns/
+          [ -f /tmp/upstream-unpack/assets/daemons/idroid-location ] && cp /tmp/upstream-unpack/assets/daemons/idroid-location build/guest-location/
+          [ -f /tmp/upstream-unpack/assets/daemons-mac/idroid-dns ] && cp /tmp/upstream-unpack/assets/daemons-mac/idroid-dns build/guest-dns/idroid-dns-mac
+          [ -d /tmp/upstream-unpack/assets/share/Payload ] && cp -R /tmp/upstream-unpack/assets/share/Payload build/guest-installer/share/
+
+          rm -rf /tmp/upstream.apk /tmp/upstream-unpack
+
+      - name: Build ikernel
+        run: scripts/build.sh
+
+      - name: Restore signing key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+        run: |
+          mkdir -p build
+          if [ -n "$KEYSTORE" ]; then
+            echo "$KEYSTORE" | base64 --decode > build/debug.keystore
+          else
+            echo "::notice::ANDROID_KEYSTORE secret not set; using ephemeral debug keystore"
+          fi
+
+      - name: Build APK
+        run: |
+          set -euo pipefail
+          scripts/build-apk.sh | tee build/apk.log
+          if grep '^build-apk.sh: no' build/apk.log; then exit 1; fi
+          SAFE_BRANCH="${GITHUB_REF_NAME//\//-}"
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          APK_NAME="iDroid-${SAFE_BRANCH}-${SHORT_SHA}"
+          mkdir -p out
+          cp build/apk/idroid.apk "out/${APK_NAME}.apk"
+          (cd out && sha256sum "${APK_NAME}.apk" | tee "${APK_NAME}.apk.sha256")
+          echo "APK_NAME=${APK_NAME}" >> "$GITHUB_ENV"
+          echo "SAFE_BRANCH=${SAFE_BRANCH}" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${SHORT_SHA}" >> "$GITHUB_ENV"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APK_NAME }}
+          path: out/
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish direct-download prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG="build-${SAFE_BRANCH}"
+          NOTES="Branch \`${GITHUB_REF_NAME}\` @ \`${SHORT_SHA}\` — built via Fork APK Build workflow."
+          if gh api "repos/${GH_REPO}/git/ref/tags/${TAG}" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/${TAG}" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+          else
+            gh api -X POST "repos/${GH_REPO}/git/refs" -f ref="refs/tags/${TAG}" -f sha="$GITHUB_SHA" >/dev/null
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "out/${APK_NAME}.apk" "out/${APK_NAME}.apk.sha256" --clobber
+            gh release edit "$TAG" --prerelease --latest=false --title "iDroid ${GITHUB_REF_NAME} (${SHORT_SHA})" --notes "$NOTES"
+          else
+            gh release create "$TAG" "out/${APK_NAME}.apk" "out/${APK_NAME}.apk.sha256" \
+              --verify-tag --prerelease --latest=false \
+              --title "iDroid ${GITHUB_REF_NAME} (${SHORT_SHA})" --notes "$NOTES"
+          fi
